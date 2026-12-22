@@ -148,6 +148,7 @@ El Table Viewer original se centra en revisar datos y editar celdas existentes. 
 
 ## Documentación y soporte
 
+- [Roadmap de la suite ofimática](ROADMAP.es.md) y [plan de implementación](docs/OFFICE_SUITE_PLAN.es.md): evolución propuesta hacia Tables, Sheets, Documents y Slides; los módulos futuros todavía no están disponibles. Tareas en el [issue #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4).
 - [Guía MCP: herramientas, seguridad y análisis](docs/MCP.es.md)
 - [Guía de desarrollo, empaquetado y publicación](docs/DEVELOPMENT.es.md)
 - [Registro de cambios](docs/es/changelog.md)
