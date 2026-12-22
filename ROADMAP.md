@@ -6,7 +6,7 @@
 
 Evolve Table Viewer into a **local-first, file-oriented office suite inside VS Code**: Tables, Sheets, Documents and Slides. Reuse VS Code's editors, tabs, explorer and commands instead of building a separate desktop inside a webview.
 
-This is a proposed implementation sequence, not a list of available features or a delivery-date commitment. All implementation tasks below are initially planned. The [tracking issue #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4) is the live status source; the [implementation plan](docs/OFFICE_SUITE_PLAN.md) defines architecture, dependencies and release gates.
+This is the agreed implementation direction, not a list of available features or a delivery-date commitment. P01 [#5](https://github.com/lnavarrocarter/vscode-table-viewer/issues/5) is the first implementation step: module boundaries and validated editor contracts, without a file-format migration. The [tracking issue #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4) is the live status source; the [implementation plan](docs/OFFICE_SUITE_PLAN.md) defines architecture, dependencies and release gates.
 
 ## Available today
 

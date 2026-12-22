@@ -59,6 +59,117 @@ function independentDbf(variant) {
 }
 
 if (!process.argv.includes('--preview')) {
+  test('editor channels validate discriminated messages in both directions', async () => {
+    const { createEditorChannel } = require('../out/platform/editor');
+    const { tableProtocol } = require('../out/modules/tables/protocol');
+    const { spreadsheetProtocol } = require('../out/modules/sheets/protocol');
+    const messages = [];
+    const table = createEditorChannel(tableProtocol, message => messages.push(message));
+    const spreadsheet = createEditorChannel(spreadsheetProtocol, message => messages.push(message));
+    for (const raw of [null, [], {}, { type: 'unknown' }]) {
+      assert.equal(table.receive(raw).success, false);
+      assert.equal(spreadsheet.receive(raw).success, false);
+    }
+    const edit = { type: 'edit', row: 0, col: 0, value: 'new', oldValue: 'old' };
+    assert.equal(table.receive(edit).success, true);
+    for (const invalid of [{ row: -1 }, { col: 0.5 }, { value: 42 }, { oldValue: null }]) {
+      assert.equal(table.receive({ ...edit, ...invalid }).success, false);
+    }
+    const data = await importSpreadsheet(fixture(), 'xlsx', 'Contract');
+    data.custom = { extensionMetadata: { preserved: true } };
+    assert.equal(spreadsheet.receive({ type: 'edit', data, version: 1 }).data.data, data);
+    for (const invalid of [{ data: {} }, { version: '1' }, { version: -1 }]) {
+      assert.equal(spreadsheet.receive({ type: 'edit', data, version: 1, ...invalid }).success, false);
+    }
+    assert.equal(spreadsheet.receive({ type: 'clipboardRead', requestId: 1 }).success, true);
+    assert.equal(spreadsheet.receive({ type: 'clipboardRead', requestId: '1' }).success, false);
+    assert.equal(spreadsheet.receive({ type: 'clipboardWrite', requestId: 1 }).success, false);
+    spreadsheet.post({ type: 'load', data, version: 1 });
+    assert.deepEqual(messages[0].data.custom, data.custom);
+    assert.throws(() => spreadsheet.post({ type: 'ack', version: '1' }));
+    assert.throws(() => table.post({ type: 'load', data: { headers: ['A'], rows: [[1]] } }));
+    assert.equal(messages.length, 1, 'Invalid outgoing messages must not reach the webview');
+  });
+
+  test('table host uses document services and rejects invalid edits without changing data', async () => {
+    const Module = require('node:module');
+    const originalLoad = Module._load;
+    const messages = [];
+    const errors = [];
+    const edits = [];
+    const stored = new Map([['vscode-remote://test/data.csv', Buffer.from('Code;Amount\n0012;7')]]);
+    const uri = path => ({ path, toString: () => `vscode-remote://test${path}` });
+    const source = uri('/data.csv');
+    let receive;
+    let failWrite = false;
+    const api = {
+      EventEmitter: class { event = () => {}; fire(edit) { edits.push(edit); } },
+      CancellationTokenSource: class { token = {}; dispose() {} },
+      Uri: { joinPath: (base, ...parts) => `${base}/${parts.join('/')}` },
+      workspace: { fs: {
+        readFile: async resource => stored.get(resource.toString()),
+        writeFile: async (resource, bytes) => {
+          if (failWrite) throw new Error('Write failed');
+          stored.set(resource.toString(), Buffer.from(bytes));
+        }
+      } },
+      window: { showErrorMessage: async message => { errors.push(message); } }
+    };
+    Module._load = function (id, ...args) { return id === 'vscode' ? api : originalLoad.call(this, id, ...args); };
+    const providerPath = require.resolve('../out/tableEditorProvider');
+    delete require.cache[providerPath];
+    let TableEditorProvider;
+    try { ({ TableEditorProvider } = require(providerPath)); }
+    finally { Module._load = originalLoad; delete require.cache[providerPath]; }
+    const provider = new TableEditorProvider({ extensionUri: '/extension' });
+    const document = await provider.openCustomDocument(source);
+    const panel = {
+      webview: {
+        cspSource: "'self'", asWebviewUri: value => value,
+        postMessage: message => messages.push(message),
+        onDidReceiveMessage: listener => { receive = listener; return { dispose() {} }; }
+      },
+      onDidDispose() {}
+    };
+    await provider.resolveCustomEditor(document, panel);
+    await receive({ type: 'ready' });
+    assert.equal(messages.at(-1).capabilities.editable, true);
+    const edit = { type: 'edit', row: 0, col: 1, value: '20', oldValue: 'not the original value' };
+    await receive({ ...edit, row: 9 });
+    await receive({ ...edit, col: -1 });
+    await receive({ ...edit, value: 20 });
+    assert.equal(edits.length, 0);
+    assert.deepEqual(document.tableData.rows, [['0012', '7']]);
+    assert.equal(errors.length, 3);
+    await receive(edit);
+    assert.equal(document.tableData.rows[0][1], '20');
+    edits[0].undo();
+    assert.equal(document.tableData.rows[0][1], '7', 'Undo uses domain state, not untrusted oldValue');
+    edits[0].redo();
+    assert.equal(document.tableData.rows[0][1], '20');
+    failWrite = true;
+    await receive({ type: 'save' });
+    assert.equal(messages.at(-1).type, 'error');
+    assert.equal(errors.at(-1), 'Write failed');
+    failWrite = false;
+    await receive({ type: 'save' });
+    assert.equal(messages.at(-1).type, 'saved');
+    assert.match(stored.get(source.toString()).toString(), /Code;Amount/);
+    assert.match(stored.get(source.toString()).toString(), /0012;20/);
+    const destination = uri('/export.tsv');
+    await provider.saveCustomDocumentAs(document, destination, {});
+    assert.match(stored.get(destination.toString()).toString(), /Code\tAmount/);
+    stored.set(source.toString(), Buffer.from('Code;Amount\n0012;30'));
+    await provider.revertCustomDocument(document, {});
+    assert.equal(document.tableData.rows[0][1], '30');
+    document.tableData.readOnly = true;
+    await receive({ type: 'ready' });
+    assert.equal(messages.at(-1).capabilities.editable, false);
+    await receive(edit);
+    assert.match(errors.at(-1), /read-only/);
+    assert.equal(document.tableData.rows[0][1], '30');
+  });
+
   test('column filters preserve identifiers and aggregations use decimal arithmetic', () => {
     assert.equal(matchesFilter('Jos\u00e9', 'contains', 'JOS'), true);
     assert.equal(matchesFilter('0012', 'equals', '12'), false);
@@ -329,6 +440,13 @@ if (!process.argv.includes('--preview')) {
     await new SpreadsheetEditorProvider({ extensionUri: '/extension' }).resolveCustomTextEditor(document, panel);
     await listeners.message({ type: 'ready' });
     assert.equal(messages.at(-1).type, 'load');
+    assert.equal(messages.at(-1).capabilities.agentEditable, true);
+    await listeners.message({ type: 'loaded' });
+    await assert.rejects(listeners.message({ type: 'edit', data, version: '1' }), /Invalid Spreadsheet message/);
+    assert.equal(text, JSON.stringify(data));
+    assert.equal(document.version, 1);
+    await assert.rejects(listeners.message({ type: 'clipboardWrite', requestId: 1, text: 42 }), /Invalid Spreadsheet message/);
+    assert.equal(listeners.clipboard, undefined);
     await listeners.message({ type: 'clipboardRead', requestId: 1 });
     assert.deepEqual(messages.at(-1), { type: 'clipboardResult', requestId: 1, text: '0012\t7' });
     await listeners.message({ type: 'clipboardWrite', requestId: 2, text: 'Name\tAmount\nAna\t42' });

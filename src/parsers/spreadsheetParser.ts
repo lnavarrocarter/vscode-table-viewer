@@ -2,6 +2,19 @@ import * as Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import type { IWorkbookData, ICellData } from '@univerjs/presets';
 import { validateDbf } from './fileParser';
+import { spreadsheetDocumentCodec } from '../modules/sheets/model';
+
+export interface SpreadsheetFormatAdapter {
+  import(bytes: Uint8Array, format: string, name: string): Promise<IWorkbookData>;
+  prepare(text: string, name: string): Promise<IWorkbookData>;
+  exportValues(data: IWorkbookData, format: string, sheetId: string): Uint8Array;
+}
+
+export const spreadsheetFileAdapter: SpreadsheetFormatAdapter = {
+  import: (bytes, format, name) => importSpreadsheet(Buffer.from(bytes), format, name),
+  prepare: prepareSpreadsheet,
+  exportValues: exportSpreadsheetValues
+};
 
 export async function prepareSpreadsheet(text: string, name: string): Promise<IWorkbookData> {
   const values: unknown = text.trim() ? JSON.parse(text) : [];
@@ -34,13 +47,7 @@ export async function prepareSpreadsheet(text: string, name: string): Promise<IW
 }
 
 export function readSpreadsheet(text: string): IWorkbookData {
-  const data = JSON.parse(text) as IWorkbookData;
-  if (!data || typeof data !== 'object' || !Array.isArray(data.sheetOrder) || !data.sheetOrder.length ||
-      !data.sheets || typeof data.sheets !== 'object' || typeof data.id !== 'string' ||
-      typeof data.name !== 'string' || data.sheetOrder.some(id => typeof id !== 'string' || !data.sheets[id])) {
-    throw new Error('Invalid spreadsheet document. Expected a Univer workbook snapshot.');
-  }
-  return data;
+  return spreadsheetDocumentCodec.read(text);
 }
 
 export async function importSpreadsheet(buffer: Buffer, ext: string, name: string): Promise<IWorkbookData> {

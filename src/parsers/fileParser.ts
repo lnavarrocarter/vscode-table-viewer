@@ -1,13 +1,13 @@
 import * as Papa from 'papaparse';
 import * as XLSX from 'xlsx';
+import type { TableData } from '../modules/tables/model';
+import type { BinaryFormatAdapter } from '../platform/documents';
+export type { TableData } from '../modules/tables/model';
 
-export interface TableData {
-  headers: string[];
-  rows: string[][];
-  readOnly?: boolean;
-  /** Original delimiter detected when parsing (preserved on save) */
-  delimiter?: string;
-}
+export const tableFileAdapter: BinaryFormatAdapter<TableData> = {
+  read: (bytes, format) => parseFile(Buffer.from(bytes), format),
+  write: serializeFile
+};
 
 export async function parseFile(buffer: Buffer, ext: string): Promise<TableData> {
   switch (ext) {

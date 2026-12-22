@@ -2,13 +2,15 @@
 
 **English** · [Español](OFFICE_SUITE_PLAN.es.md) · [Roadmap](../ROADMAP.md) · [Tracking issue #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4)
 
-Status: proposed implementation backlog. This document records intended architecture, not functionality already delivered. No delivery dates or new engine choices are committed. Implementation status lives in the linked issues.
+Status: agreed direction; implementation is tracked in the linked issues. This document records intended architecture, not functionality already delivered. No delivery dates or new engine choices are committed.
 
 ## 1. Goal and baseline
 
 Deliver a local-first, file-oriented office suite within normal VS Code editor tabs, with Tables, Sheets, Documents and Slides. Keep existing Tables/Sheets behavior compatible while replacing tightly coupled infrastructure incrementally.
 
 The starting point is the existing TypeScript extension: `TableEditorProvider`, `SpreadsheetEditorProvider`, PapaParse/SheetJS adapters, local Univer webviews, domain analysis helpers and optional MCP. Native `.sheet.json` files currently contain raw Univer snapshots. Existing package, protocol and Extension Host tests remain the regression baseline; see the [development guide](DEVELOPMENT.md).
+
+P01 introduces the platform contracts, module-owned content/capabilities and validated host message boundaries documented in [module boundaries](DEVELOPMENT.md#module-boundaries-and-contracts-p01). It deliberately retains raw snapshots, existing formats and identifiers; completing P01 does not complete P02-P06.
 
 The classic table editor is not a faithful workbook editor: saving rebuilds a single sheet of text values. The native spreadsheet imports selected workbook features and exports calculated values only. Keep these limitations visible throughout the transition.
 

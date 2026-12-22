@@ -55,6 +55,8 @@ import { createIcons, FilterX } from 'lucide';
       flashSaved();
     } else if (msg.type === 'agentConnected') {
       document.getElementById('connect-agent-btn').textContent = 'Shared with Agent';
+    } else if (msg.type === 'error') {
+      document.querySelector('#editor-footer span').textContent = msg.message;
     }
   });
 
