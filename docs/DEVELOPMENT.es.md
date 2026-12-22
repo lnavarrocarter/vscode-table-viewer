@@ -44,6 +44,12 @@ Abre el repositorio en VS Code y presiona **F5**. Los archivos `.vscode/launch.j
 
 El proveedor lee el archivo como encabezados y filas de texto. La webview envía mensajes `ready`, `edit` y `save`; el proveedor responde con `load` y `saved`. Los filtros y el orden conservan el índice original de cada fila para editar la fila de origen correcta. El análisis y la serialización se ejecutan en el host de la extensión.
 
+### Arquitectura propuesta de la suite
+
+La tabla anterior describe el código actual, no la organización futura. El [plan de implementación](OFFICE_SUITE_PLAN.es.md) propone una extensión modular con servicios de documentos compartidos y modelos independientes de Tables, Sheets, Documents y Slides. Consulta el [Roadmap](../ROADMAP.es.md) y el [issue de seguimiento #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4) para las tareas ordenadas y sus criterios de aceptación.
+
+Implementar de forma incremental: conservar identificadores y flujos existentes; hacer explícitas las migraciones nativas; validar comandos de interfaz/MCP por la misma vía de dominio; mantener la protección de originales y las autorizaciones. Los motores, nombres nativos y empaquetado de recursos de Documents/Slides requieren los prototipos y decisiones previstos antes de implementarse. Este plan no incorpora funciones ni garantías de fidelidad con Office.
+
 ## Compilación y verificación
 
 ```bash

@@ -148,6 +148,7 @@ The original Table Viewer focuses on inspecting data and editing existing cells.
 
 ## Documentation and support
 
+- [Office suite roadmap](ROADMAP.md) and [implementation plan](docs/OFFICE_SUITE_PLAN.md) — proposed evolution into Tables, Sheets, Documents and Slides; future modules are not available yet. Track tasks in [issue #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4).
 - [Release notes](docs/changelog.md)
 - [Development, packaging, and release guide](docs/DEVELOPMENT.md)
 - [MCP tools, security and analysis guide](docs/MCP.md)
