@@ -26,6 +26,10 @@ Open the repository in VS Code and press **F5**. The checked-in `.vscode/launch.
 | `media/table.css` | Responsive UI using VS Code theme colors |
 | `src/spreadsheetEditorProvider.ts` | Experimental native JSON editor, import command and value export |
 | `src/parsers/spreadsheetParser.ts` | Typed multi-sheet Univer snapshots and value-only exports |
+| `src/platform/documents.ts` | Host-independent codecs, storage/format interfaces and file document service |
+| `src/platform/editor.ts` | Editor module/capability interfaces and runtime-validated message channels |
+| `src/modules/tables/model.ts`, `module.ts`, `protocol.ts` | Table content, cell edits, document capabilities and discriminated messages |
+| `src/modules/sheets/model.ts`, `module.ts`, `protocol.ts` | Engine-specific native codec, document capabilities and discriminated messages |
 | `src/pivot.ts` | Validated pivot grouping and aggregate totals using lodash |
 | `src/clipboard.ts` | Quoted TSV copy/paste with literal text and bounded ranges |
 | `src/tableAnalysis.ts` | Column predicates and decimal summaries of visible rows |
@@ -42,7 +46,17 @@ Open the repository in VS Code and press **F5**. The checked-in `.vscode/launch.
 | `.github/workflows/validate.yml` | Package validation on pushes and pull requests to main |
 | `.github/workflows/release.yml` | Version-tag validation and publication |
 
-The provider reads a file into headers and string rows. The webview sends `ready`, `edit`, and `save` messages; the provider sends `load` and `saved`. Filtering and sorting preserve each row's original index so edits target the source row. Parsing and serialization run in the extension host.
+The table provider reads a file into headers and string rows through `FileDocumentService` and `tableFileAdapter`. The webview sends `ready`, `edit`, and `save` messages; the provider sends `load` and `saved`. Filtering and sorting preserve each row's original index so edits target the source row. Parsing and serialization run in the extension host.
+
+### Module boundaries and contracts (P01)
+
+Dependency direction is host providers -> platform/module contracts and format adapters -> domain content. `src/platform/` does not import VS Code or concrete editors. Each module owns its content type; shared interfaces do not define a universal office model. Existing pure helpers such as pivot, clipboard and financial analysis remain reusable without VS Code.
+
+Providers own URI access, dialogs, commands, edit events and webview lifecycle. The file service composes a storage interface with a binary format adapter; `tableFileAdapter` and `spreadsheetFileAdapter` retain the existing parser exports for compatibility. Sheets uses `spreadsheetDocumentCodec` for engine-specific snapshot reading/writing; this is structural validation, not versioned persistence or an engine migration.
+
+Both providers treat incoming messages as `unknown`. Their discriminated Zod contracts validate at host ingress and validate outgoing messages before posting. Invalid messages surface an error without executing their action. Document-specific capabilities accompany `load`; read-only DBF cannot be edited, and `agentEditable` describes model support, not authorization. Sharing permissions and confirmations still belong to MCP.
+
+`TableModel` checks edit coordinates/read-only state and captures the actual previous cell value for undo, rather than trusting the webview's `oldValue`. Existing command IDs, viewTypes, associations and file bytes stay compatible. Snapshot envelopes/migrations (P02), coordinated history/recovery (P03), expanded fidelity policies (P04) and UI/MCP command unification (P05) remain separate tasks.
 
 ### Proposed suite architecture
 
@@ -64,7 +78,7 @@ npm run watch:webview # Rebuild Univer resources on frontend changes
 npm run preview:spreadsheet # Preview: localhost:39431; Table Viewer: /table
 ```
 
-`npm test` runs spreadsheet adapter/protocol tests and extracts the VSIX into a temporary directory outside the checkout. It checks assets and license notices, activates both editors against a mocked VS Code API, verifies CSV, TSV, TXT, XLSX, XLS, and ODS round trips, and checks read-only DBF and native spreadsheet adapters using only packaged dependencies. It also checks semicolon delimiter preservation.
+`npm test` runs spreadsheet adapter/protocol tests and extracts the VSIX into a temporary directory outside the checkout. It checks assets and license notices, activates both editors against a mocked VS Code API, verifies CSV, TSV, TXT, XLSX, XLS, and ODS round trips, and checks read-only DBF and native spreadsheet adapters using only packaged dependencies. It also checks semicolon delimiter preservation. Contract cases reject malformed messages before dispatch, preserve engine metadata, guard invalid/read-only cell edits, derive undo values from domain state, and exercise URI-based read/write/revert plus visible save failures.
 
 `npm run compile` builds TypeScript and the Univer webview. The existing `watch` task watches only TypeScript; run `watch:webview` separately for frontend changes. Univer and esbuild are development dependencies: their frontend code is bundled into `media/generated/`, not loaded from Node modules or a CDN at runtime. Keep the generated resources in the VSIX even though Git ignores them. The build collects license texts from packages included in the bundle. Keep all Univer packages pinned to matching versions.
 

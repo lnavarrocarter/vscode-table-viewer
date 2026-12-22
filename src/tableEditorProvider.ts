@@ -1,9 +1,14 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { parseFile, serializeFile, TableData } from './parsers/fileParser';
+import { tableFileAdapter, TableData } from './parsers/fileParser';
+import { FileDocumentService } from './platform/documents';
+import { createEditorChannel } from './platform/editor';
+import { TableModel } from './modules/tables/model';
+import { tablesModule } from './modules/tables/module';
+import { tableProtocol } from './modules/tables/protocol';
 
 export class TableEditorProvider implements vscode.CustomEditorProvider<TableDocument> {
-  public static readonly viewType = 'csvXlsTableViewer.tableEditor';
+  public static readonly viewType = tablesModule.viewType;
 
   public static register(context: vscode.ExtensionContext): vscode.Disposable {
     return vscode.window.registerCustomEditorProvider(
@@ -19,17 +24,21 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
   private readonly _onDidChangeCustomDocument = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<TableDocument>>();
   public readonly onDidChangeCustomDocument = this._onDidChangeCustomDocument.event;
 
-  constructor(private readonly context: vscode.ExtensionContext) {}
+  private readonly files: FileDocumentService<vscode.Uri, TableData>;
+
+  constructor(private readonly context: vscode.ExtensionContext) {
+    this.files = new FileDocumentService<vscode.Uri, TableData>(
+      {
+        readFile: uri => vscode.workspace.fs.readFile(uri),
+        writeFile: (uri, bytes) => vscode.workspace.fs.writeFile(uri, bytes)
+      },
+      tableFileAdapter,
+      uri => path.extname(uri.path).slice(1).toLowerCase()
+    );
+  }
 
   async openCustomDocument(uri: vscode.Uri): Promise<TableDocument> {
-    console.log('openCustomDocument called for:', uri.fsPath);
-    const data = await vscode.workspace.fs.readFile(uri);
-    console.log('File read, size:', data.length);
-    const ext = path.extname(uri.fsPath).toLowerCase().replace('.', '');
-    console.log('File extension:', ext);
-    const tableData = await parseFile(Buffer.from(data), ext);
-    console.log('File parsed, rows:', tableData.rows.length, 'headers:', tableData.headers.length);
-    return new TableDocument(uri, tableData);
+    return new TableDocument(uri, await this.files.read(uri));
   }
 
   async resolveCustomEditor(
@@ -42,58 +51,64 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
       localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'media')]
     };
 
-    // Register the listener BEFORE setting html to avoid missing the 'ready' message
-    const messageListener = webviewPanel.webview.onDidReceiveMessage(async (msg) => {
-      console.log('Message received from webview:', msg);
-      switch (msg.type) {
-        case 'ready':
-          console.log('Webview ready, sending table data:', document.tableData);
-          webviewPanel.webview.postMessage({ type: 'load', data: document.tableData });
-          break;
+    const channel = createEditorChannel(tableProtocol, message => webviewPanel.webview.postMessage(message));
+    // Register before setting HTML so the initial ready message cannot be missed.
+    const messageListener = webviewPanel.webview.onDidReceiveMessage(async (raw: unknown) => {
+      try {
+        const incoming = channel.receive(raw);
+        if (!incoming.success) throw new Error(`Invalid Table Viewer message: ${incoming.error.message}`);
+        const msg = incoming.data;
+        switch (msg.type) {
+          case 'ready':
+            channel.post({ type: 'load', data: document.tableData, capabilities: tablesModule.capabilities(document.tableData) });
+            break;
 
-        case 'importSpreadsheet': {
-          const hasUnsavedChanges = vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
-            tab.input instanceof vscode.TabInputCustom &&
-            tab.input.uri.toString() === document.uri.toString() && tab.isDirty
-          ));
-          if (hasUnsavedChanges) {
-            await vscode.window.showWarningMessage('Save your changes before opening this file as a spreadsheet.');
+          case 'importSpreadsheet': {
+            const hasUnsavedChanges = vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
+              tab.input instanceof vscode.TabInputCustom &&
+              tab.input.uri.toString() === document.uri.toString() && tab.isDirty
+            ));
+            if (hasUnsavedChanges) {
+              await vscode.window.showWarningMessage('Save your changes before opening this file as a spreadsheet.');
+              break;
+            }
+            await vscode.commands.executeCommand('csvXlsTableViewer.importSpreadsheet', document.uri);
             break;
           }
-          await vscode.commands.executeCommand('csvXlsTableViewer.importSpreadsheet', document.uri);
-          break;
-        }
 
-        case 'connectAgent': {
-          const connected = await vscode.commands.executeCommand<boolean>('csvXlsTableViewer.connectAgent', document.uri);
-          if (connected) webviewPanel.webview.postMessage({ type: 'agentConnected' });
-          break;
-        }
-
-        case 'edit': {
-          if (document.tableData.readOnly) break;
-          const { row, col, value } = msg;
-          document.tableData.rows[row][col] = value;
-          const edit: vscode.CustomDocumentEditEvent<TableDocument> = {
-            document,
-            undo: () => { document.tableData.rows[row][col] = msg.oldValue; },
-            redo: () => { document.tableData.rows[row][col] = value; },
-            label: 'Edit Cell'
-          };
-          this._onDidChangeCustomDocument.fire(edit);
-          break;
-        }
-
-        case 'save': {
-          const cts = new vscode.CancellationTokenSource();
-          try {
-            await this.saveCustomDocument(document, cts.token);
-            webviewPanel.webview.postMessage({ type: 'saved' });
-          } finally {
-            cts.dispose();
+          case 'connectAgent': {
+            const connected = await vscode.commands.executeCommand<boolean>('csvXlsTableViewer.connectAgent', document.uri);
+            if (connected) channel.post({ type: 'agentConnected' });
+            break;
           }
-          break;
+
+          case 'edit': {
+            const { row, col, value } = msg;
+            const change = document.editCell(row, col, value);
+            const edit: vscode.CustomDocumentEditEvent<TableDocument> = {
+              document,
+              ...change,
+              label: 'Edit Cell'
+            };
+            this._onDidChangeCustomDocument.fire(edit);
+            break;
+          }
+
+          case 'save': {
+            const cts = new vscode.CancellationTokenSource();
+            try {
+              await this.saveCustomDocument(document, cts.token);
+              channel.post({ type: 'saved' });
+            } finally {
+              cts.dispose();
+            }
+            break;
+          }
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        channel.post({ type: 'error', message });
+        await vscode.window.showErrorMessage(message);
       }
     });
 
@@ -105,28 +120,22 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
 
   async saveCustomDocument(document: TableDocument, _token: vscode.CancellationToken): Promise<void> {
     if (document.tableData.readOnly) throw new Error('This file is read-only. Use Save As to export it.');
-    const ext = path.extname(document.uri.fsPath).toLowerCase().replace('.', '');
-    const bytes = await serializeFile(document.tableData, ext);
-    await vscode.workspace.fs.writeFile(document.uri, bytes);
+    await this.files.write(document.uri, document.tableData);
   }
 
   async saveCustomDocumentAs(document: TableDocument, destination: vscode.Uri, _token: vscode.CancellationToken): Promise<void> {
-    const ext = path.extname(destination.fsPath).toLowerCase().replace('.', '');
-    const bytes = await serializeFile(document.tableData, ext);
-    await vscode.workspace.fs.writeFile(destination, bytes);
+    await this.files.write(destination, document.tableData);
   }
 
   async revertCustomDocument(document: TableDocument, _token: vscode.CancellationToken): Promise<void> {
-    const data = await vscode.workspace.fs.readFile(document.uri);
-    const ext = path.extname(document.uri.fsPath).toLowerCase().replace('.', '');
-    document.tableData = await parseFile(Buffer.from(data), ext);
+    document.tableData = await this.files.read(document.uri);
   }
 
   async backupCustomDocument(document: TableDocument, context: vscode.CustomDocumentBackupContext, _token: vscode.CancellationToken): Promise<vscode.CustomDocumentBackup> {
-    const ext = path.extname(document.uri.fsPath).toLowerCase().replace('.', '');
+    const ext = path.extname(document.uri.path).slice(1).toLowerCase();
     const bytes = document.tableData.readOnly
       ? await vscode.workspace.fs.readFile(document.uri)
-      : await serializeFile(document.tableData, ext);
+      : await tableFileAdapter.write(document.tableData, ext);
     await vscode.workspace.fs.writeFile(context.destination, bytes);
     return { id: context.destination.toString(), delete: async () => { try { await vscode.workspace.fs.delete(context.destination); } catch {} } };
   }
@@ -185,11 +194,11 @@ export class TableEditorProvider implements vscode.CustomEditorProvider<TableDoc
   }
 }
 
-class TableDocument implements vscode.CustomDocument {
+class TableDocument extends TableModel implements vscode.CustomDocument {
   constructor(
     public readonly uri: vscode.Uri,
-    public tableData: TableData
-  ) {}
+    tableData: TableData
+  ) { super(tableData); }
   dispose() {}
 }
 

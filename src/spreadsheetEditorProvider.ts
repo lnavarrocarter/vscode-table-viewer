@@ -1,10 +1,14 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
-import { importSpreadsheet, readSpreadsheet, exportSpreadsheetValues, prepareSpreadsheet } from './parsers/spreadsheetParser';
+import { spreadsheetFileAdapter } from './parsers/spreadsheetParser';
+import { spreadsheetDocumentCodec } from './modules/sheets/model';
+import { sheetsModule } from './modules/sheets/module';
+import { spreadsheetProtocol } from './modules/sheets/protocol';
+import { createEditorChannel } from './platform/editor';
 
 export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvider {
-  static readonly viewType = 'csvXlsTableViewer.spreadsheetEditor';
+  static readonly viewType = sheetsModule.viewType;
 
   static register(context: vscode.ExtensionContext): vscode.Disposable {
     return vscode.window.registerCustomEditorProvider(this.viewType, new SpreadsheetEditorProvider(context), {
@@ -20,7 +24,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
     try {
       const ext = path.extname(source.path).slice(1).toLowerCase();
       const bytes = await vscode.workspace.fs.readFile(source);
-      const data = await importSpreadsheet(Buffer.from(bytes), ext, path.basename(source.path));
+      const data = await spreadsheetFileAdapter.import(bytes, ext, path.basename(source.path));
       const accepted = await vscode.window.showWarningMessage(
         'Experimental import copies values, formulas, number formats and merges, not full Excel formatting. The original stays unchanged. DBF memo fields are unsupported. Text imports currently require UTF-8.',
         { modal: true }, 'Create working copy'
@@ -33,7 +37,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
       if (!destination) return;
       if (destination.toString() === source.toString()) throw new Error('Choose a different file. The import cannot overwrite its source.');
       if (!destination.path.endsWith('.sheet.json')) throw new Error('Use the .sheet.json extension for the working document.');
-      await vscode.workspace.fs.writeFile(destination, Buffer.from(JSON.stringify(data, null, 2)));
+      await vscode.workspace.fs.writeFile(destination, Buffer.from(spreadsheetDocumentCodec.write(data)));
       await vscode.commands.executeCommand('vscode.openWith', destination, this.viewType);
     } catch (error) {
       vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
@@ -52,8 +56,8 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
     if (!destination) return;
     try {
       if (!destination.path.endsWith('.sheet.json')) throw new Error('Use the .sheet.json extension.');
-      const data = await prepareSpreadsheet('', path.basename(destination.path));
-      await vscode.workspace.fs.writeFile(destination, Buffer.from(JSON.stringify(data, null, 2)));
+      const data = await spreadsheetFileAdapter.prepare('', path.basename(destination.path));
+      await vscode.workspace.fs.writeFile(destination, Buffer.from(spreadsheetDocumentCodec.write(data)));
       await vscode.commands.executeCommand('vscode.openWith', destination, this.viewType);
     } catch (error) {
       await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
@@ -63,10 +67,10 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
   async resolveCustomTextEditor(document: vscode.TextDocument, panel: vscode.WebviewPanel): Promise<void> {
     const originalText = document.getText();
     try {
-      readSpreadsheet(originalText);
+      spreadsheetDocumentCodec.read(originalText);
     } catch {
       try {
-        const data = await prepareSpreadsheet(originalText, path.basename(document.uri.path));
+        const data = await spreadsheetFileAdapter.prepare(originalText, path.basename(document.uri.path));
         if (originalText.trim()) {
           const accepted = await vscode.window.showWarningMessage(
             'Convert this JSON array into an OpenSpreadsheet document? Object keys become column headers; nested values are preserved as JSON text. This replaces the document content and can be undone.',
@@ -79,7 +83,7 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
         }
         if (document.getText() !== originalText) throw new Error('The document changed. Reopen it to convert the latest content.');
         const edit = new vscode.WorkspaceEdit();
-        edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), JSON.stringify(data, null, 2));
+        edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), spreadsheetDocumentCodec.write(data));
         if (!await vscode.workspace.applyEdit(edit)) throw new Error('Could not initialize the spreadsheet document.');
       } catch (error) {
         await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
@@ -92,20 +96,32 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
     };
     let applyingEdit = false;
     let writes = Promise.resolve();
+    const channel = createEditorChannel(spreadsheetProtocol, message => panel.webview.postMessage(message));
     const load = () => {
       try {
-        panel.webview.postMessage({ type: 'load', data: readSpreadsheet(document.getText()), version: document.version });
+        const data = spreadsheetDocumentCodec.read(document.getText());
+        channel.post({ type: 'load', data, version: document.version, capabilities: sheetsModule.capabilities(data) });
       } catch (error) {
-        panel.webview.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+        channel.post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
       }
     };
     const changeListener = vscode.workspace.onDidChangeTextDocument(event => {
       if (event.document.uri.toString() === document.uri.toString() && !applyingEdit) load();
     });
-    const messageListener = panel.webview.onDidReceiveMessage(async message => {
+    const messageListener = panel.webview.onDidReceiveMessage(async (raw: unknown) => {
+      const incoming = channel.receive(raw);
+      if (!incoming.success) {
+        const message = `Invalid Spreadsheet message: ${incoming.error.message}`;
+        channel.post({ type: 'error', message });
+        await vscode.window.showErrorMessage(message);
+        return;
+      }
+      const message = incoming.data;
       try {
         switch (message.type) {
           case 'ready': load(); break;
+          case 'loaded': break;
+          case 'error': await vscode.window.showErrorMessage(message.message); break;
           case 'connectAgent': await vscode.commands.executeCommand('csvXlsTableViewer.connectAgent', document.uri); break;
           case 'exportChart': {
             if (typeof message.dataUrl !== 'string' || message.dataUrl.length > 12 * 1024 * 1024 || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(message.dataUrl)) throw new Error('Invalid or oversized PNG image.');
@@ -121,14 +137,14 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
           case 'edit': {
             const write = writes.then(async () => {
               if (message.version !== document.version) { load(); return; }
-              readSpreadsheet(JSON.stringify(message.data));
+              const text = spreadsheetDocumentCodec.write(message.data);
               const edit = new vscode.WorkspaceEdit();
-              edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), JSON.stringify(message.data, null, 2));
+              edit.replace(document.uri, new vscode.Range(0, 0, document.lineCount, 0), text);
               applyingEdit = true;
               try {
                 const applied = await vscode.workspace.applyEdit(edit);
                 if (!applied) { load(); return; }
-                panel.webview.postMessage({ type: 'ack', version: document.version });
+                channel.post({ type: 'ack', version: document.version });
               } finally { applyingEdit = false; }
             });
             writes = write.catch(() => {});
@@ -138,17 +154,17 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
           case 'save': await writes; await document.save(); break;
           case 'clipboardRead': {
             const text = await vscode.env.clipboard.readText();
-            panel.webview.postMessage({ type: 'clipboardResult', requestId: message.requestId, text });
+            channel.post({ type: 'clipboardResult', requestId: message.requestId, text });
             break;
           }
           case 'clipboardWrite': {
             if (typeof message.text !== 'string' || message.text.length > 4 * 1024 * 1024) throw new Error('Clipboard text exceeds 4 MB.');
             await vscode.env.clipboard.writeText(message.text);
-            panel.webview.postMessage({ type: 'clipboardResult', requestId: message.requestId });
+            channel.post({ type: 'clipboardResult', requestId: message.requestId });
             break;
           }
           case 'export': {
-            const data = readSpreadsheet(JSON.stringify(message.data));
+            const data = message.data;
             const accepted = await vscode.window.showWarningMessage(
               'Export writes calculated values only. Formulas, styles and spreadsheet settings stay in the .sheet.json document. CSV/TSV/TXT export only the active sheet and escape formula-like text.',
               { modal: true }, 'Export values'
@@ -161,14 +177,14 @@ export class SpreadsheetEditorProvider implements vscode.CustomTextEditorProvide
             if (!destination) break;
             if (destination.toString() === document.uri.toString()) throw new Error('Export cannot overwrite the working document.');
             const ext = path.extname(destination.path).slice(1).toLowerCase();
-            await vscode.workspace.fs.writeFile(destination, exportSpreadsheetValues(data, ext, message.sheetId));
+            await vscode.workspace.fs.writeFile(destination, spreadsheetFileAdapter.exportValues(data, ext, message.sheetId));
             break;
           }
         }
       } catch (error) {
         vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
         if (message.type === 'clipboardRead' || message.type === 'clipboardWrite') {
-          panel.webview.postMessage({ type: 'clipboardResult', requestId: message.requestId, error: error instanceof Error ? error.message : String(error) });
+          channel.post({ type: 'clipboardResult', requestId: message.requestId, error: error instanceof Error ? error.message : String(error) });
           return;
         }
         load();

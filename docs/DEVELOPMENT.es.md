@@ -26,6 +26,10 @@ Abre el repositorio en VS Code y presiona **F5**. Los archivos `.vscode/launch.j
 | `media/table.css` | Interfaz adaptable con los colores del tema de VS Code |
 | `src/spreadsheetEditorProvider.ts` | Editor JSON nativo experimental, importación y exportación de valores |
 | `src/parsers/spreadsheetParser.ts` | Snapshots Univer con tipos y hojas múltiples; exportación de valores |
+| `src/platform/documents.ts` | Codecs, interfaces de almacenamiento/formato y servicio de archivos independientes del host |
+| `src/platform/editor.ts` | Contratos de módulos/capacidades y canales de mensajes validados en ejecución |
+| `src/modules/tables/model.ts`, `module.ts`, `protocol.ts` | Contenido tabular, edición, capacidades por documento y mensajes discriminados |
+| `src/modules/sheets/model.ts`, `module.ts`, `protocol.ts` | Codec nativo dependiente del motor, capacidades y mensajes discriminados |
 | `src/pivot.ts` | Agrupaciones y totales de pivots validados mediante lodash |
 | `src/clipboard.ts` | Copiado/pegado TSV con comillas, texto literal y rangos limitados |
 | `src/tableAnalysis.ts` | Filtros por columna y resumenes decimales de filas visibles |
@@ -42,7 +46,17 @@ Abre el repositorio en VS Code y presiona **F5**. Los archivos `.vscode/launch.j
 | `.github/workflows/validate.yml` | Validación del paquete en pushes y pull requests a main |
 | `.github/workflows/release.yml` | Validación del tag de versión y publicación |
 
-El proveedor lee el archivo como encabezados y filas de texto. La webview envía mensajes `ready`, `edit` y `save`; el proveedor responde con `load` y `saved`. Los filtros y el orden conservan el índice original de cada fila para editar la fila de origen correcta. El análisis y la serialización se ejecutan en el host de la extensión.
+El proveedor de tablas lee encabezados y filas de texto mediante `FileDocumentService` y `tableFileAdapter`. La webview envía mensajes `ready`, `edit` y `save`; el proveedor responde con `load` y `saved`. Los filtros y el orden conservan el índice original de cada fila para editar la fila de origen correcta. El análisis y la serialización se ejecutan en el host de la extensión.
+
+### Límites de módulos y contratos (P01)
+
+La dirección de dependencias es proveedores del host -> contratos de plataforma/módulos y adaptadores de formatos -> contenido de dominio. `src/platform/` no importa VS Code ni editores concretos. Cada módulo tiene su propio tipo de contenido; las interfaces compartidas no definen un modelo ofimático universal. Las utilidades puras existentes de pivots, portapapeles y análisis financiero siguen siendo reutilizables sin VS Code.
+
+Los proveedores gestionan URI, diálogos, comandos, eventos de edición y ciclo de webviews. El servicio de archivos combina una interfaz de almacenamiento con un adaptador binario; `tableFileAdapter` y `spreadsheetFileAdapter` conservan las exportaciones previas de los parsers. Sheets utiliza `spreadsheetDocumentCodec` para leer/escribir snapshots dependientes del motor; es validación estructural, no persistencia versionada ni migración del motor.
+
+Ambos proveedores reciben mensajes como `unknown`. Sus contratos discriminados de Zod validan las entradas al host y las salidas antes de enviarlas. Los mensajes inválidos muestran un error sin ejecutar su acción. `load` incluye capacidades por documento; DBF sigue sin admitir ediciones y `agentEditable` describe soporte del modelo, no autorización. Los permisos y confirmaciones siguen en MCP.
+
+`TableModel` comprueba coordenadas y estado de solo lectura y captura el valor anterior real para deshacer, sin confiar en `oldValue` de la webview. Se conservan comandos, viewTypes, asociaciones y formatos de archivos. Contenedores/migraciones (P02), historial/recuperación coordinados (P03), políticas de fidelidad ampliadas (P04) y unificación de comandos interfaz/MCP (P05) siguen como tareas separadas.
 
 ### Arquitectura propuesta de la suite
 
@@ -64,7 +78,7 @@ npm run watch:webview # Reconstruir recursos Univer al cambiar el frontend
 npm run preview:spreadsheet # Preview: localhost:39431; Table Viewer: /table
 ```
 
-`npm test` ejecuta pruebas de adaptadores/protocolo y extrae el VSIX fuera del repositorio. Comprueba recursos y avisos de licencias, activa ambos editores con una API de VS Code simulada, verifica lectura/escritura de CSV, TSV, TXT, XLSX, XLS y ODS y comprueba DBF de solo lectura y adaptadores nativos usando solo las dependencias empaquetadas. También verifica la conservación del delimitador punto y coma.
+`npm test` ejecuta pruebas de adaptadores/protocolo y extrae el VSIX fuera del repositorio. Comprueba recursos y avisos de licencias, activa ambos editores con una API de VS Code simulada, verifica lectura/escritura de CSV, TSV, TXT, XLSX, XLS y ODS y comprueba DBF de solo lectura y adaptadores nativos usando solo las dependencias empaquetadas. También verifica la conservación del delimitador punto y coma. Los contratos prueban rechazo de mensajes malformados antes de actuar, conservación de metadatos del motor, límites de edición/solo lectura, valores de deshacer tomados del dominio y lectura/escritura/reversión por URI con fallos de guardado visibles.
 
 `npm run compile` compila TypeScript y la webview Univer. La tarea `watch` existente observa solo TypeScript; ejecuta `watch:webview` por separado para cambios frontend. Univer y esbuild son dependencias de desarrollo: el frontend se empaqueta en `media/generated/`, sin cargar Node modules ni CDN en ejecución. Incluye los recursos generados en el VSIX aunque Git los ignore. La compilación recopila las licencias de los paquetes incluidos. Mantén todos los paquetes Univer fijados a versiones coincidentes.
 

@@ -2,13 +2,15 @@
 
 [English](OFFICE_SUITE_PLAN.md) · **Español** · [Roadmap](../ROADMAP.es.md) · [Issue de seguimiento #4](https://github.com/lnavarrocarter/vscode-table-viewer/issues/4)
 
-Estado: backlog de implementación propuesto. Este documento registra la arquitectura prevista, no funciones ya entregadas. No se comprometen fechas ni nuevos motores. El estado de implementación se mantiene en los issues vinculados.
+Estado: dirección acordada; implementación seguida en los issues vinculados. Este documento registra la arquitectura prevista, no funciones ya entregadas. No se comprometen fechas ni nuevos motores.
 
 ## 1. Objetivo y punto de partida
 
 Entregar una suite ofimática local, orientada a archivos y abierta en pestañas normales de VS Code, con Tables, Sheets, Documents y Slides. Conservar los flujos existentes de Tables/Sheets mientras se desacopla la infraestructura de forma incremental.
 
 El punto de partida es la extensión TypeScript existente: `TableEditorProvider`, `SpreadsheetEditorProvider`, adaptadores PapaParse/SheetJS, webviews locales de Univer, utilidades de análisis y MCP opcional. Los `.sheet.json` actuales contienen snapshots directos de Univer. Las pruebas existentes de paquete, protocolo y Extension Host siguen como base de regresión; consulta la [guía de desarrollo](DEVELOPMENT.es.md).
+
+P01 introduce contratos de plataforma, contenido/capacidades por módulo y validación de mensajes del host, descritos en [límites de módulos](DEVELOPMENT.es.md#límites-de-módulos-y-contratos-p01). Conserva deliberadamente snapshots, formatos e identificadores existentes; completar P01 no completa P02-P06.
 
 El visor clásico no edita libros con fidelidad: al guardar reconstruye una hoja de valores de texto. El spreadsheet nativo importa algunas características y exporta solo valores calculados. Mantener estas limitaciones visibles durante la transición.
 
